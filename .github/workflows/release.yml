@@ -1,5 +1,5 @@
 # 发布工作流。**这个文件跑在公有仓库 `wxpilot-desktop` 上**，源码在私有仓库 `wxpilot`：
-# 公开仓库的 Actions 不计费，所以构建放这边跑，私有代码由 `SRC_TOKEN`（只读）拉取。
+# 公开仓库的 Actions 不计费，所以构建放这边跑，私有代码由只读 deploy key（`SRC_SSH_KEY`）拉取。
 #
 # 和 ghost-job 不同，公开仓库只用来发安装包，不存放文档、截图和更新日志；Release 正文
 # 直接从私有仓库的 `.github/release-notes/vX.Y.Z.md` 读取（没有就只写一行下载提示）。
@@ -21,13 +21,13 @@
 # 公有仓库 `wxpilot-desktop/.github/workflows/release.yml` 运行；别直接在公有仓库改，下次同步
 # 会被覆盖。
 #
-# 触发方式只有两种，都需要仓库写权限，外部人无法触发，`SRC_TOKEN` 不会被滥用：
+# 触发方式只有两种，都需要仓库写权限，外部人无法触发，deploy key 不会被滥用：
 #   - 推送 vX.Y.Z tag：版本号取自 tag，源码取私有仓库的同名 tag（可复现）
 #   - Actions 页手动 Run workflow：自己填版本号；`publish` 选 false 则只构建不发版，
 #     用来验证四平台产物能不能打出来，产物作为 workflow artifact 留下
 #
 # 事前准备（公有仓库 `wxpilot-desktop` Settings）：
-#   - Secrets 加 `SRC_TOKEN`：细粒度 PAT，只授 `wxpilot` 的 Contents: Read
+#   - Secrets 加 `SRC_SSH_KEY`：私有仓库 `wxpilot` 的只读 deploy key 私钥
 #   - Secrets 加 `TAURI_SIGNING_PRIVATE_KEY`：更新包签名私钥（`tauri signer generate` 生成的
 #     文件内容），对应的公钥写在 tauri.conf.json 的 `plugins.updater.pubkey`；私钥设了密码时
 #     再加 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。私钥丢了已安装的版本就再也收不到自动更新
@@ -134,7 +134,7 @@ jobs:
         with:
           repository: ${{ env.SOURCE_REPO }}
           ref: ${{ inputs.source_ref || github.ref_name }}
-          token: ${{ secrets.SRC_TOKEN }}
+          ssh-key: ${{ secrets.SRC_SSH_KEY }}
           path: src
           fetch-depth: 1
 
