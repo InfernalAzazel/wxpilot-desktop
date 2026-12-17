@@ -22,9 +22,9 @@
 # 会被覆盖。
 #
 # 触发方式只有两种，都需要仓库写权限，外部人无法触发，deploy key 不会被滥用：
-#   - 推送 vX.Y.Z tag：版本号取自 tag，源码取私有仓库的同名 tag（可复现）
-#   - Actions 页手动 Run workflow：自己填版本号；`publish` 选 false 则只构建不发版，
-#     用来验证四平台产物能不能打出来，产物作为 workflow artifact 留下
+#   - 推送 vX.Y.Z tag：版本号取自 tag，源码默认取私有仓库的 `main`
+#   - Actions 页手动 Run workflow：自己填版本号，`source_ref` 可指定私有仓库的 ref；
+#     `publish` 选 false 则只构建不发版，用来验证四平台产物能不能打出来，产物作为 workflow artifact 留下
 #
 # 事前准备（公有仓库 `wxpilot-desktop` Settings）：
 #   - Secrets 加 `SRC_SSH_KEY`：私有仓库 `wxpilot` 的只读 deploy key 私钥
@@ -45,7 +45,7 @@ on:
         description: 版本号（不带 v，如 0.1.1）
         required: true
       source_ref:
-        description: wxpilot 的 ref（tag/分支/commit）；留空则用触发的 ref
+        description: wxpilot 的 ref（tag/分支/commit）；留空则用 main
         required: false
         default: ""
       publish:
@@ -135,7 +135,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: ${{ env.SOURCE_REPO }}
-          ref: ${{ inputs.source_ref || github.ref_name }}
+          ref: ${{ inputs.source_ref || 'main' }}
           ssh-key: ${{ secrets.SRC_SSH_KEY }}
           path: src
           fetch-depth: 1
