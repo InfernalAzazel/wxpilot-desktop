@@ -17,7 +17,7 @@
 # tauri-action 把四个腿的更新包汇总成 Release 里的 `latest.json`，应用从
 # `releases/latest/download/latest.json` 取。末尾的 `finalize` job 核对它确实生成了。
 #
-# 维护方式：源码真相是本文件，存在私有仓库 `wxpilot/.github/release-workflow.yml`，改完复制到
+# 维护方式：源码真相是本文件，存在私有仓库 `wxpilot/.github/workflows/release.yml`，改完复制到
 # 公有仓库 `wxpilot-desktop/.github/workflows/release.yml` 运行；别直接在公有仓库改，下次同步
 # 会被覆盖。
 #
@@ -73,6 +73,8 @@ env:
 
 jobs:
   build:
+    # 只在公开仓库运行；私有仓库里保留同名副本只是为了同步文件
+    if: github.repository == 'InfernalAzazel/wxpilot-desktop'
     name: build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     outputs:
@@ -336,7 +338,7 @@ jobs:
 
   finalize:
     needs: build
-    if: needs.build.outputs.publish == 'true' && needs.build.result == 'success'
+    if: github.repository == 'InfernalAzazel/wxpilot-desktop' && needs.build.outputs.publish == 'true' && needs.build.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Check updater manifest

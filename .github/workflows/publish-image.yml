@@ -19,6 +19,8 @@ permissions:
 
 jobs:
   build-and-push:
+    # 只在公开仓库运行；私有仓库里保留同名副本只是为了同步文件
+    if: github.repository == 'InfernalAzazel/wxpilot-desktop'
     runs-on: ubuntu-latest
     steps:
       - name: 检出私有源码
