@@ -1,23 +1,16 @@
 # 发布微信运行环境镜像。**这个文件跑在公有仓库 `wxpilot-desktop` 上**，源码在私有仓库 `wxpilot`：
 # 公开仓库的 Actions 不计费，Dockerfile 由只读 deploy key（`SRC_SSH_KEY`）拉取。
 #
-# 维护方式：源码真相是本文件，存在私有仓库 `wxpilot/.github/publish-image-workflow.yml`，改完
+# 维护方式：源码真相是本文件，存在私有仓库 `wxpilot/.github/workflows/publish-image.yml`，改完
 # 复制到公有仓库 `wxpilot-desktop/.github/workflows/publish-image.yml` 运行；别直接在公有仓库改，
 # 下次同步会被覆盖。
 #
-# 触发方式：推送 v* tag（随发版更新镜像）、修改本工作流，或手动 Run workflow。私有仓库 `docker/`
-# 的改动不会直接触发公开仓库，需要手动跑一次，或随下一个 tag 一起发布。
+# 触发方式：只有手动触发（Actions 页 Run workflow，或明确说「发布镜像」）。发版推送 tag
+# 不会自动构建镜像。
 
 name: 发布镜像
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - .github/workflows/publish-image.yml
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:
