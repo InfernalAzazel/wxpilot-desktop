@@ -57,7 +57,7 @@ jobs:
         with:
           images: ${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=24.04
+            type=raw,value=1.0
             type=raw,value=latest
             type=raw,value=sha-${{ steps.source.outputs.sha }}
 
