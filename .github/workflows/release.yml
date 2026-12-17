@@ -1,0 +1,358 @@
+# 发布工作流。**这个文件跑在公有仓库 `wxpilot-desktop` 上**，源码在私有仓库 `wxpilot`：
+# 公开仓库的 Actions 不计费，所以构建放这边跑，私有代码由 `SRC_TOKEN`（只读）拉取。
+#
+# 和 ghost-job 不同，公开仓库只用来发安装包，不存放文档、截图和更新日志；Release 正文
+# 直接从私有仓库的 `.github/release-notes/vX.Y.Z.md` 读取（没有就只写一行下载提示）。
+#
+# 构建和发版交给 Tauri 官方的 `tauri-apps/tauri-action`：四个平台各自构建完，把安装包直接
+# 传到同一个 Release。
+#
+# 后端是 Python（`src-python/`），由 `tauri.conf.json` 的 beforeBuildCommand 调
+# `uv run tauri-runtime build` 用 Nuitka 编成独立二进制，再作为 resources 打进安装包。所以每个
+# 平台除了 Node/Rust 还要有 uv 和 C 编译器：macOS/Windows runner 自带 clang/MSVC，Linux 自带
+# gcc，但 Nuitka 的 standalone 在 Linux 上还要 `patchelf`。Python 版本钉在 3.12，与本地一致。
+#
+# 应用内自动更新用 Tauri 自带的 updater：`createUpdaterArtifacts` 让每个平台额外产出带签名的
+# 更新包（macOS 的 .app.tar.gz、Windows 的 -setup.exe/.msi、Linux 的 .AppImage，各配一个 .sig），
+# tauri-action 把四个腿的更新包汇总成 Release 里的 `latest.json`，应用从
+# `releases/latest/download/latest.json` 取。末尾的 `finalize` job 核对它确实生成了。
+#
+# 维护方式：源码真相是本文件，存在私有仓库 `wxpilot/.github/release-workflow.yml`，改完复制到
+# 公有仓库 `wxpilot-desktop/.github/workflows/release.yml` 运行；别直接在公有仓库改，下次同步
+# 会被覆盖。
+#
+# 触发方式只有两种，都需要仓库写权限，外部人无法触发，`SRC_TOKEN` 不会被滥用：
+#   - 推送 vX.Y.Z tag：版本号取自 tag，源码取私有仓库的同名 tag（可复现）
+#   - Actions 页手动 Run workflow：自己填版本号；`publish` 选 false 则只构建不发版，
+#     用来验证四平台产物能不能打出来，产物作为 workflow artifact 留下
+#
+# 事前准备（公有仓库 `wxpilot-desktop` Settings）：
+#   - Secrets 加 `SRC_TOKEN`：细粒度 PAT，只授 `wxpilot` 的 Contents: Read
+#   - Secrets 加 `TAURI_SIGNING_PRIVATE_KEY`：更新包签名私钥（`tauri signer generate` 生成的
+#     文件内容），对应的公钥写在 tauri.conf.json 的 `plugins.updater.pubkey`；私钥设了密码时
+#     再加 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。私钥丢了已安装的版本就再也收不到自动更新
+#   - 更新日志写在私有仓库 `.github/release-notes/vX.Y.Z.md`，没有就只发一行下载提示
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 版本号（不带 v，如 0.1.1）
+        required: true
+      source_ref:
+        description: wxpilot 的 ref（tag/分支/commit）；留空则用触发的 ref
+        required: false
+        default: ""
+      publish:
+        description: 创建 Release 并上传安装包；关掉则只构建（用来验证产物）
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+# 发布不互相取消：构建到一半被取消会浪费一次四平台构建
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: InfernalAzazel/wxpilot
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  # 无 FUSE 的 runner 上，AppImage 依赖的 linuxdeploy 要这样跑
+  APPIMAGE_EXTRACT_AND_RUN: "1"
+  # linuxdeploy 会 strip AppDir 里所有 ELF，包括 resources 里 Nuitka 带进来的 Python 动态库；
+  # 较新的工具链产物（含 .relr.dyn 段）ubuntu-22.04 的 strip 不认识，直接失败
+  NO_STRIP: "true"
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    outputs:
+      publish: ${{ steps.resolve.outputs.publish }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-22.04
+            bundles: appimage,deb,rpm
+            extra_args: --verbose
+          - name: macos-aarch64
+            os: macos-latest
+            bundles: app,dmg
+          - name: macos-x86_64
+            os: macos-15-intel
+            bundles: app,dmg
+          - name: windows-x86_64
+            os: windows-latest
+            bundles: msi,nsis
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Resolve version
+        id: resolve
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION:-${GITHUB_REF_NAME#v}}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::版本号 '$version' 不是合法 semver"
+            exit 1
+          fi
+          echo "APP_VERSION=$version" >> "$GITHUB_ENV"
+
+          publish="false"
+          if [[ "$EVENT_NAME" == "push" || "$INPUT_PUBLISH" == "true" ]]; then
+            publish="true"
+          fi
+
+          {
+            echo "publish=$publish"
+            echo "release_tag=v$version"
+            echo "release_name=wxpilot v$version"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "本次构建版本：$version"
+          echo "是否发版：$publish"
+
+      - name: Check out source (private)
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ inputs.source_ref || github.ref_name }}
+          token: ${{ secrets.SRC_TOKEN }}
+          path: src
+          fetch-depth: 1
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          version: 11
+
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: src/pnpm-lock.yaml
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev rpm patchelf
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: src/src-python/uv.lock
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src/src-tauri -> target
+          key: ${{ matrix.name }}
+
+      - name: Install frontend dependencies
+        working-directory: src
+        run: pnpm install --frozen-lockfile
+
+      - name: Apply version
+        working-directory: src
+        run: node .github/scripts/set-version.mjs "$APP_VERSION"
+
+      - name: Assert the injected version
+        working-directory: src
+        run: |
+          set -euo pipefail
+          grep -qxF "version = \"${APP_VERSION}\"" src-tauri/Cargo.toml
+          grep -qxF "version = \"${APP_VERSION}\"" src-python/pyproject.toml
+          node -e '
+            const want = process.argv[1];
+            const fs = require("node:fs");
+            for (const file of ["src-tauri/tauri.conf.json", "package.json"]) {
+              const got = JSON.parse(fs.readFileSync(file, "utf8")).version;
+              if (got !== want) {
+                console.error(`::error::${file} 的版本是 ${got}，期望 ${want}`);
+                process.exit(1);
+              }
+            }
+          ' "$APP_VERSION"
+          echo "各处版本号都是 ${APP_VERSION}"
+
+      - name: Install backend dependencies
+        # 在写版本号之后装：set-version 会改 uv.lock 里本项目的版本。--locked 让 lock 与
+        # pyproject 不一致时当场失败，而不是构建时悄悄重新解析依赖
+        working-directory: src/src-python
+        run: uv sync --locked
+
+      - name: Assert the signing key
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
+            echo "::error::公有仓库缺少 secret TAURI_SIGNING_PRIVATE_KEY（更新包签名私钥）"
+            exit 1
+          fi
+
+      - name: Stage release notes
+        id: notes
+        working-directory: src
+        run: |
+          set -euo pipefail
+          notes=".github/release-notes/v${APP_VERSION}.md"
+          {
+            echo "下载与你系统对应的安装包即可使用。"
+            if [[ -f "$notes" ]]; then
+              echo
+              cat "$notes"
+            fi
+          } > release-notes.md
+          {
+            echo "body<<RELEASE_BODY_EOF"
+            cat release-notes.md
+            echo "RELEASE_BODY_EOF"
+          } >> "$GITHUB_OUTPUT"
+          cat release-notes.md
+
+      - name: Build and publish
+        if: steps.resolve.outputs.publish == 'true'
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: src
+          tauriScript: pnpm tauri
+          args: --bundles ${{ matrix.bundles }} ${{ matrix.extra_args }}
+          tagName: ${{ steps.resolve.outputs.release_tag }}
+          releaseName: ${{ steps.resolve.outputs.release_name }}
+          releaseBody: ${{ steps.notes.outputs.body }}
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
+          retryAttempts: 2
+
+      - name: Build only (rehearsal)
+        if: steps.resolve.outputs.publish != 'true'
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: src
+          tauriScript: pnpm tauri
+          args: --bundles ${{ matrix.bundles }} ${{ matrix.extra_args }}
+          includeUpdaterJson: false
+          retryAttempts: 2
+
+      - name: Upload installers (rehearsal)
+        if: steps.resolve.outputs.publish != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: wxpilot-${{ matrix.name }}
+          path: |
+            src/src-tauri/target/release/bundle/**/*.dmg
+            src/src-tauri/target/release/bundle/**/*.msi
+            src/src-tauri/target/release/bundle/**/*.exe
+            src/src-tauri/target/release/bundle/**/*.AppImage
+            src/src-tauri/target/release/bundle/**/*.deb
+            src/src-tauri/target/release/bundle/**/*.rpm
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Ensure release notes
+        if: steps.resolve.outputs.publish == 'true' && matrix.name == 'linux-x86_64'
+        working-directory: src
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.resolve.outputs.release_tag }}
+          RELEASE_NAME: ${{ steps.resolve.outputs.release_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release edit "$RELEASE_TAG" --repo "$REPO" --title "$RELEASE_NAME" --notes-file release-notes.md
+          echo "已把 ${RELEASE_TAG} 的标题和正文对齐到更新日志"
+
+      - name: Assert the bundle name
+        # 断言挡在发版前：productName 变了 macOS 会装成另一个 app，旧版不会被覆盖；
+        # Windows 的安装目录和升级码也跟着变，从覆盖升级变成并存安装。
+        if: runner.os == 'macOS'
+        working-directory: src
+        run: |
+          set -euo pipefail
+          bundle=src-tauri/target/release/bundle/macos
+          app="$bundle/wxpilot.app"
+          if [[ ! -d "$app" ]]; then
+            echo "::error::没找到 'wxpilot.app'，实际产物："
+            ls -1 "$bundle" || true
+            exit 1
+          fi
+          name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleName' "$app/Contents/Info.plist")"
+          exe="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
+          echo "CFBundleName     = $name"
+          echo "CFBundleExecutable = $exe"
+          [[ "$name" == "wxpilot" ]] \
+            || { echo "::error::CFBundleName 是 '$name'，期望 'wxpilot'（见 tauri.conf.json 的 productName）"; exit 1; }
+          [[ "$exe" == "wxpilot" ]] \
+            || { echo "::error::CFBundleExecutable 是 '$exe'，期望 'wxpilot'（见 tauri.conf.json 的 mainBinaryName）"; exit 1; }
+          codesign --verify --deep --strict "$app" \
+            || { echo "::error::'wxpilot.app' 没有完整签名，检查 tauri.conf.json 的 bundle.macOS.signingIdentity 是否为 \"-\""; exit 1; }
+          codesign -dvvv "$app" 2>&1 | grep -E '^(Signature|Sealed Resources)'
+
+      - name: List installers
+        if: always()
+        working-directory: src
+        run: |
+          echo "== 打包产物 =="
+          find src-tauri/target/release/bundle -maxdepth 2 -type f \
+            \( -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \
+               -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \) \
+            -exec ls -lh {} \; | sed 's/^/  /' || true
+
+  finalize:
+    needs: build
+    if: needs.build.outputs.publish == 'true' && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check updater manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          gh release download "$RELEASE_TAG" --repo "$REPO" --pattern latest.json --output latest.json \
+            || { echo "::error::$RELEASE_TAG 没有 latest.json，已安装的版本收不到自动更新"; exit 1; }
+          cat latest.json
+          for platform in darwin-aarch64 darwin-x86_64 windows-x86_64 linux-x86_64; do
+            jq -e --arg p "$platform" '.platforms[$p].signature | length > 0' latest.json > /dev/null \
+              || { echo "::error::latest.json 缺少 $platform 的更新包或签名"; exit 1; }
+          done
+          echo "== $RELEASE_TAG 最终产物 =="
+          gh release view "$RELEASE_TAG" --repo "$REPO" --json assets \
+            --jq '.assets[] | "  \(.name)"'
