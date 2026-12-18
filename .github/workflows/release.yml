@@ -86,17 +86,18 @@ jobs:
         include:
           - name: linux-x86_64
             os: ubuntu-22.04
-            bundles: appimage,deb,rpm
+            bundles: appimage
             extra_args: --verbose
           - name: macos-aarch64
             os: macos-latest
+            # app 是自动更新所需的 .app.tar.gz 来源，不能去掉；dmg 是常规安装包。
             bundles: app,dmg
           - name: macos-x86_64
             os: macos-15-intel
             bundles: app,dmg
           - name: windows-x86_64
             os: windows-latest
-            bundles: msi,nsis
+            bundles: nsis
     defaults:
       run:
         shell: bash
