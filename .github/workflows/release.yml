@@ -1,38 +1,3 @@
-# 发布工作流。**这个文件跑在公有仓库 `wxpilot-desktop` 上**，源码在私有仓库 `wxpilot`：
-# 公开仓库的 Actions 不计费，所以构建放这边跑，私有代码由只读 deploy key（`SRC_SSH_KEY`）拉取。
-#
-# 和 ghost-job 不同，公开仓库只用来发安装包，不存放文档、截图和更新日志；Release 正文
-# 直接从私有仓库的 `.github/release-notes/vX.Y.Z.md` 读取（没有就只写一行下载提示）。
-#
-# 构建和发版交给 Tauri 官方的 `tauri-apps/tauri-action`：四个平台各自构建完，把安装包直接
-# 传到同一个 Release。
-#
-# 后端是 Python（`src-python/`），由 `tauri.conf.json` 的 beforeBuildCommand 调
-# `uv run tauri-runtime build` 用 Nuitka 编成独立二进制，再作为 resources 打进安装包。所以每个
-# 平台除了 Node/Rust 还要有 uv 和 C 编译器：macOS/Windows runner 自带 clang/MSVC，Linux 自带
-# gcc，但 Nuitka 的 standalone 在 Linux 上还要 `patchelf`。Python 版本钉在 3.12，与本地一致。
-#
-# 应用内自动更新用 Tauri 自带的 updater：`createUpdaterArtifacts` 让每个平台额外产出带签名的
-# 更新包（macOS 的 .app.tar.gz、Windows 的 -setup.exe/.msi、Linux 的 .AppImage，各配一个 .sig），
-# tauri-action 把四个腿的更新包汇总成 Release 里的 `latest.json`，应用从
-# `releases/latest/download/latest.json` 取。末尾的 `finalize` job 核对它确实生成了。
-#
-# 维护方式：源码真相是本文件，存在私有仓库 `wxpilot/.github/workflows/release.yml`，改完复制到
-# 公有仓库 `wxpilot-desktop/.github/workflows/release.yml` 运行；别直接在公有仓库改，下次同步
-# 会被覆盖。
-#
-# 触发方式只有两种，都需要仓库写权限，外部人无法触发，deploy key 不会被滥用：
-#   - 推送 vX.Y.Z tag：版本号取自 tag，源码默认取私有仓库的 `main`
-#   - Actions 页手动 Run workflow：自己填版本号，`source_ref` 可指定私有仓库的 ref；
-#     `publish` 选 false 则只构建不发版，用来验证四平台产物能不能打出来，产物作为 workflow artifact 留下
-#
-# 事前准备（公有仓库 `wxpilot-desktop` Settings）：
-#   - Secrets 加 `SRC_SSH_KEY`：私有仓库 `wxpilot` 的只读 deploy key 私钥
-#   - Secrets 加 `TAURI_SIGNING_PRIVATE_KEY`：更新包签名私钥（`tauri signer generate` 生成的
-#     文件内容），对应的公钥写在 tauri.conf.json 的 `plugins.updater.pubkey`；私钥设了密码时
-#     再加 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。私钥丢了已安装的版本就再也收不到自动更新
-#   - 更新日志写在私有仓库 `.github/release-notes/vX.Y.Z.md`，没有就只发一行下载提示
-
 name: Release
 
 on:
@@ -56,7 +21,6 @@ on:
 permissions:
   contents: write
 
-# 发布不互相取消：构建到一半被取消会浪费一次四平台构建
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -65,15 +29,11 @@ env:
   SOURCE_REPO: InfernalAzazel/wxpilot
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  # 无 FUSE 的 runner 上，AppImage 依赖的 linuxdeploy 要这样跑
   APPIMAGE_EXTRACT_AND_RUN: "1"
-  # linuxdeploy 会 strip AppDir 里所有 ELF，包括 resources 里 Nuitka 带进来的 Python 动态库；
-  # 较新的工具链产物（含 .relr.dyn 段）ubuntu-22.04 的 strip 不认识，直接失败
   NO_STRIP: "true"
 
 jobs:
   build:
-    # 只在公开仓库运行；私有仓库里保留同名副本只是为了同步文件
     if: github.repository == 'InfernalAzazel/wxpilot-desktop'
     name: build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
@@ -90,7 +50,6 @@ jobs:
             extra_args: --verbose
           - name: macos-aarch64
             os: macos-latest
-            # app 是自动更新所需的 .app.tar.gz 来源，不能去掉；dmg 是常规安装包。
             bundles: app,dmg
           - name: macos-x86_64
             os: macos-15-intel
@@ -161,13 +120,6 @@ jobs:
             libwebkit2gtk-4.1-dev build-essential curl wget file \
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev rpm patchelf
 
-      - name: Set up uv and Python
-        uses: astral-sh/setup-uv@v7
-        with:
-          python-version: "3.12"
-          enable-cache: true
-          cache-dependency-glob: src/src-python/uv.lock
-
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
@@ -190,7 +142,6 @@ jobs:
         run: |
           set -euo pipefail
           grep -qxF "version = \"${APP_VERSION}\"" src-tauri/Cargo.toml
-          grep -qxF "version = \"${APP_VERSION}\"" src-python/pyproject.toml
           node -e '
             const want = process.argv[1];
             const fs = require("node:fs");
@@ -203,12 +154,6 @@ jobs:
             }
           ' "$APP_VERSION"
           echo "各处版本号都是 ${APP_VERSION}"
-
-      - name: Install backend dependencies
-        # 在写版本号之后装：set-version 会改 uv.lock 里本项目的版本。--locked 让 lock 与
-        # pyproject 不一致时当场失败，而不是构建时悄悄重新解析依赖
-        working-directory: src/src-python
-        run: uv sync --locked
 
       - name: Assert the signing key
         env:
@@ -302,8 +247,6 @@ jobs:
           echo "已把 ${RELEASE_TAG} 的标题和正文对齐到更新日志"
 
       - name: Assert the bundle name
-        # 断言挡在发版前：productName 变了 macOS 会装成另一个 app，旧版不会被覆盖；
-        # Windows 的安装目录和升级码也跟着变，从覆盖升级变成并存安装。
         if: runner.os == 'macOS'
         working-directory: src
         run: |
