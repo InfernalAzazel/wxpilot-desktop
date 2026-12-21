@@ -5,7 +5,10 @@ on:
 
 permissions:
   contents: read
-  packages: write
+
+env:
+  REGISTRY: 103.233.255.182:5000
+  IMAGE_NAME: 103.233.255.182:5000/wxpilot
 
 jobs:
   build-and-push:
@@ -21,44 +24,52 @@ jobs:
           path: src
           fetch-depth: 1
 
-      - name: 读取源码提交号
-        id: source
-        run: echo "sha=$(git -C src rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: 生成小写镜像名
-        run: |
-          echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/wxpilot" >> "$GITHUB_ENV"
-
       - name: 启用 QEMU
         uses: docker/setup-qemu-action@v4
 
       - name: 启用 Buildx
         uses: docker/setup-buildx-action@v4
-
-      - name: 登录 GitHub 容器镜像仓库
-        uses: docker/login-action@v4
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          buildkitd-config-inline: |
+            [registry."103.233.255.182:5000"]
+              http = true
+              insecure = true
 
-      - name: 生成镜像标签
-        id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: ${{ env.IMAGE_NAME }}
-          tags: |
-            type=raw,value=1.0
-            type=raw,value=latest
-            type=raw,value=sha-${{ steps.source.outputs.sha }}
-
-      - name: 构建并推送 amd64 / arm64 镜像
+      - name: 构建并推送 amd64 / arm64 latest 镜像
         uses: docker/build-push-action@v7
         with:
           context: ./src/docker
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          tags: ${{ env.IMAGE_NAME }}:latest
           cache-from: type=gha,scope=wechat-sandbox
           cache-to: type=gha,mode=max,scope=wechat-sandbox
+
+      - name: 清理旧镜像（只保留 latest）
+        env:
+          SERVER_HOST: ${{ secrets.RUSTFS_SSH_HOST }}
+          SERVER_USER: ${{ secrets.RUSTFS_SSH_USER }}
+          SERVER_KEY: ${{ secrets.RUSTFS_SSH_KEY }}
+          SERVER_PORT: ${{ secrets.RUSTFS_SSH_PORT }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$SERVER_HOST" || -z "$SERVER_USER" || -z "$SERVER_KEY" ]]; then
+            echo "::warning::未配置 RUSTFS_SSH_HOST / RUSTFS_SSH_USER / RUSTFS_SSH_KEY，跳过旧镜像清理"
+            exit 0
+          fi
+          port="${SERVER_PORT:-22}"
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SERVER_KEY" > ~/.ssh/id_rustfs
+          chmod 600 ~/.ssh/id_rustfs
+          ssh -i ~/.ssh/id_rustfs -p "$port" \
+            -o StrictHostKeyChecking=accept-new \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            "$SERVER_USER@$SERVER_HOST" '
+              set -euo pipefail
+              cid="$(docker ps -qf "name=^/1Panel-docker-registry-" | head -n 1)"
+              if [[ -z "$cid" ]]; then
+                echo "未找到 docker-registry 容器" >&2
+                exit 1
+              fi
+              docker exec "$cid" /bin/registry garbage-collect --delete-untagged /etc/distribution/config.yml
+            '
