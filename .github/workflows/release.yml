@@ -273,33 +273,35 @@ jobs:
           fi
 
           aws configure set default.s3.addressing_style path
-          prefix="releases/${UPDATER_PLATFORM}"
-          aws s3 rm "s3://${RUSTFS_BUCKET}/${prefix}/" \
-            --recursive \
-            --endpoint-url "$RUSTFS_ENDPOINT"
+          updater_name="$(basename "$updater_file")"
+          if [[ "$UPDATER_PLATFORM" == darwin-* ]]; then
+            updater_name="wxpilot_${APP_VERSION}_${UPDATER_PLATFORM}.app.tar.gz"
+          fi
+          sig_name="${updater_name}.sig"
+          installer_name="$(basename "$installer_file")"
           aws s3 cp "$updater_file" \
-            "s3://${RUSTFS_BUCKET}/${prefix}/$(basename "$updater_file")" \
+            "s3://${RUSTFS_BUCKET}/${updater_name}" \
             --endpoint-url "$RUSTFS_ENDPOINT"
           aws s3 cp "$sig_file" \
-            "s3://${RUSTFS_BUCKET}/${prefix}/$(basename "$sig_file")" \
+            "s3://${RUSTFS_BUCKET}/${sig_name}" \
             --endpoint-url "$RUSTFS_ENDPOINT"
           if [[ "$installer_file" != "$updater_file" ]]; then
             aws s3 cp "$installer_file" \
-              "s3://${RUSTFS_BUCKET}/${prefix}/$(basename "$installer_file")" \
+              "s3://${RUSTFS_BUCKET}/${installer_name}" \
               --endpoint-url "$RUSTFS_ENDPOINT"
           fi
 
           mkdir -p "$RUNNER_TEMP/updater-fragments"
-          updater_url="${RUSTFS_PUBLIC_BASE}/${prefix}/$(basename "$updater_file")"
-          installer_url="${RUSTFS_PUBLIC_BASE}/${prefix}/$(basename "$installer_file")"
+          updater_url="${RUSTFS_PUBLIC_BASE}/${updater_name}"
+          installer_url="${RUSTFS_PUBLIC_BASE}/${installer_name}"
           jq -n \
             --arg platform "$UPDATER_PLATFORM" \
-            --arg label "$PLATFORM_LABEL" \
+            --arg platform_label "$PLATFORM_LABEL" \
             --arg signature "$(cat "$sig_file")" \
             --arg url "$updater_url" \
-            --arg installer_name "$(basename "$installer_file")" \
+            --arg installer_name "$installer_name" \
             --arg installer_url "$installer_url" \
-            '{"platform": $platform, "label": $label, "signature": $signature, "url": $url, "installer": {"name": $installer_name, "url": $installer_url}}' \
+            '{"platform": $platform, "label": $platform_label, "signature": $signature, "url": $url, "installer": {"name": $installer_name, "url": $installer_url}}' \
             > "$RUNNER_TEMP/updater-fragments/${UPDATER_PLATFORM}.json"
           cat "$RUNNER_TEMP/updater-fragments/${UPDATER_PLATFORM}.json"
 
@@ -421,19 +423,40 @@ jobs:
         run: |
           set -euo pipefail
           aws configure set default.s3.addressing_style path
-          keep="releases/darwin-aarch64/ releases/darwin-x86_64/ releases/windows-x86_64/ releases/linux-x86_64/"
+
+          # 清理历史目录层级（例如旧的 releases/）
           aws s3api list-objects-v2 \
             --bucket "$RUSTFS_BUCKET" \
-            --prefix "releases/" \
             --delimiter "/" \
             --endpoint-url "$RUSTFS_ENDPOINT" \
             --query 'CommonPrefixes[].Prefix' \
             --output text \
             | tr '\t' '\n' \
             | while IFS= read -r prefix; do
-                if [[ -z "$prefix" || "$prefix" == "None" || " $keep " == *" $prefix "* ]]; then
+                if [[ -z "$prefix" || "$prefix" == "None" ]]; then
                   continue
                 fi
                 echo "删除旧目录：$prefix"
                 aws s3 rm "s3://${RUSTFS_BUCKET}/${prefix}" --recursive --endpoint-url "$RUSTFS_ENDPOINT"
+              done
+
+          # 只保留清单、下载页和本次四个平台的产物
+          keep=" latest.json index.html "
+          for fragment in fragments/*.json; do
+            updater_name="$(jq -r '.url | split("/") | last' "$fragment")"
+            installer_name="$(jq -r '.installer.name' "$fragment")"
+            keep+="${updater_name} ${installer_name} ${updater_name}.sig "
+          done
+          aws s3api list-objects-v2 \
+            --bucket "$RUSTFS_BUCKET" \
+            --endpoint-url "$RUSTFS_ENDPOINT" \
+            --query 'Contents[].Key' \
+            --output text \
+            | tr '\t' '\n' \
+            | while IFS= read -r key; do
+                if [[ -z "$key" || "$key" == "None" || "$keep" == *" ${key} "* ]]; then
+                  continue
+                fi
+                echo "删除旧文件：$key"
+                aws s3 rm "s3://${RUSTFS_BUCKET}/${key}" --endpoint-url "$RUSTFS_ENDPOINT"
               done
