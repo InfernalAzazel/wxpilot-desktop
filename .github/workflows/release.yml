@@ -182,7 +182,13 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: pnpm tauri build --bundles ${{ matrix.bundles }} ${{ matrix.extra_args }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            export PATH="/c/Strawberry/perl/bin:$PATH"
+            echo "Perl: $(which perl)"
+          fi
+          pnpm tauri build --bundles ${{ matrix.bundles }} ${{ matrix.extra_args }}
 
       - name: Assert the bundle name
         if: runner.os == 'macOS'
@@ -267,7 +273,7 @@ jobs:
           fi
 
           aws configure set default.s3.addressing_style path
-          prefix="releases/v${APP_VERSION}/${UPDATER_PLATFORM}"
+          prefix="releases/${UPDATER_PLATFORM}"
           aws s3 rm "s3://${RUSTFS_BUCKET}/${prefix}/" \
             --recursive \
             --endpoint-url "$RUSTFS_ENDPOINT"
@@ -293,7 +299,7 @@ jobs:
             --arg url "$updater_url" \
             --arg installer_name "$(basename "$installer_file")" \
             --arg installer_url "$installer_url" \
-            '{platform: $platform, label: $label, signature: $signature, url: $url, installer: {name: $installer_name, url: $installer_url}}' \
+            '{"platform": $platform, "label": $label, "signature": $signature, "url": $url, "installer": {"name": $installer_name, "url": $installer_url}}' \
             > "$RUNNER_TEMP/updater-fragments/${UPDATER_PLATFORM}.json"
           cat "$RUNNER_TEMP/updater-fragments/${UPDATER_PLATFORM}.json"
 
@@ -412,11 +418,10 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.RUSTFS_ACCESS_KEY }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
           AWS_DEFAULT_REGION: us-east-1
-          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
         run: |
           set -euo pipefail
           aws configure set default.s3.addressing_style path
-          keep="releases/${RELEASE_TAG}/"
+          keep="releases/darwin-aarch64/ releases/darwin-x86_64/ releases/windows-x86_64/ releases/linux-x86_64/"
           aws s3api list-objects-v2 \
             --bucket "$RUSTFS_BUCKET" \
             --prefix "releases/" \
@@ -426,9 +431,9 @@ jobs:
             --output text \
             | tr '\t' '\n' \
             | while IFS= read -r prefix; do
-                if [[ -z "$prefix" || "$prefix" == "None" || "$prefix" == "$keep" ]]; then
+                if [[ -z "$prefix" || "$prefix" == "None" || " $keep " == *" $prefix "* ]]; then
                   continue
                 fi
-                echo "删除旧版本：$prefix"
+                echo "删除旧目录：$prefix"
                 aws s3 rm "s3://${RUSTFS_BUCKET}/${prefix}" --recursive --endpoint-url "$RUSTFS_ENDPOINT"
               done

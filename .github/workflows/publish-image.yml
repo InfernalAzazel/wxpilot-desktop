@@ -7,8 +7,8 @@ permissions:
   contents: read
 
 env:
-  REGISTRY: 103.233.255.182:5000
-  IMAGE_NAME: 103.233.255.182:5000/wxpilot
+  REGISTRY: kylin123.site
+  IMAGE_NAME: kylin123.site/wxpilot
 
 jobs:
   build-and-push:
@@ -29,11 +29,6 @@ jobs:
 
       - name: 启用 Buildx
         uses: docker/setup-buildx-action@v4
-        with:
-          buildkitd-config-inline: |
-            [registry."103.233.255.182:5000"]
-              http = true
-              insecure = true
 
       - name: 构建并推送 amd64 / arm64 latest 镜像
         uses: docker/build-push-action@v7
