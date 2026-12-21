@@ -14,12 +14,12 @@ on:
         required: false
         default: ""
       publish:
-        description: 创建 Release 并上传安装包；关掉则只构建（用来验证产物）
+        description: 构建并上传到 RustFS；关掉则只构建（产物作为 workflow artifact）
         type: boolean
         default: true
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -31,6 +31,9 @@ env:
   RUST_BACKTRACE: 1
   APPIMAGE_EXTRACT_AND_RUN: "1"
   NO_STRIP: "true"
+  RUSTFS_ENDPOINT: "http://103.233.255.182:9000"
+  RUSTFS_BUCKET: "wxpilot-releases"
+  RUSTFS_PUBLIC_BASE: "http://103.233.255.182:9000/wxpilot-releases"
 
 jobs:
   build:
@@ -48,15 +51,26 @@ jobs:
             os: ubuntu-22.04
             bundles: appimage
             extra_args: --verbose
+            updater_platform: linux-x86_64
+            platform_label: "Linux AppImage"
           - name: macos-aarch64
             os: macos-latest
             bundles: app,dmg
+            extra_args: ""
+            updater_platform: darwin-aarch64
+            platform_label: "macOS (Apple 芯片)"
           - name: macos-x86_64
             os: macos-15-intel
             bundles: app,dmg
+            extra_args: ""
+            updater_platform: darwin-x86_64
+            platform_label: "macOS (Intel)"
           - name: windows-x86_64
             os: windows-latest
             bundles: nsis
+            extra_args: ""
+            updater_platform: windows-x86_64
+            platform_label: "Windows"
     defaults:
       run:
         shell: bash
@@ -85,11 +99,10 @@ jobs:
           {
             echo "publish=$publish"
             echo "release_tag=v$version"
-            echo "release_name=wxpilot v$version"
           } >> "$GITHUB_OUTPUT"
 
           echo "本次构建版本：$version"
-          echo "是否发版：$publish"
+          echo "是否发布到 RustFS：$publish"
 
       - name: Check out source (private)
         uses: actions/checkout@v5
@@ -160,91 +173,16 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           if [[ -z "$TAURI_SIGNING_PRIVATE_KEY" ]]; then
-            echo "::error::公有仓库缺少 secret TAURI_SIGNING_PRIVATE_KEY（更新包签名私钥）"
+            echo "::error::缺少 secret TAURI_SIGNING_PRIVATE_KEY（更新包签名私钥）"
             exit 1
           fi
 
-      - name: Stage release notes
-        id: notes
-        working-directory: src
-        run: |
-          set -euo pipefail
-          notes=".github/release-notes/v${APP_VERSION}.md"
-          {
-            echo "下载与你系统对应的安装包即可使用。"
-            if [[ -f "$notes" ]]; then
-              echo
-              cat "$notes"
-            fi
-          } > release-notes.md
-          {
-            echo "body<<RELEASE_BODY_EOF"
-            cat release-notes.md
-            echo "RELEASE_BODY_EOF"
-          } >> "$GITHUB_OUTPUT"
-          cat release-notes.md
-
-      - name: Build and publish
-        if: steps.resolve.outputs.publish == 'true'
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: src
-          tauriScript: pnpm tauri
-          args: --bundles ${{ matrix.bundles }} ${{ matrix.extra_args }}
-          tagName: ${{ steps.resolve.outputs.release_tag }}
-          releaseName: ${{ steps.resolve.outputs.release_name }}
-          releaseBody: ${{ steps.notes.outputs.body }}
-          releaseDraft: false
-          prerelease: false
-          includeUpdaterJson: true
-          updaterJsonPreferNsis: true
-          retryAttempts: 2
-
-      - name: Build only (rehearsal)
-        if: steps.resolve.outputs.publish != 'true'
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: src
-          tauriScript: pnpm tauri
-          args: --bundles ${{ matrix.bundles }} ${{ matrix.extra_args }}
-          includeUpdaterJson: false
-          retryAttempts: 2
-
-      - name: Upload installers (rehearsal)
-        if: steps.resolve.outputs.publish != 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: wxpilot-${{ matrix.name }}
-          path: |
-            src/src-tauri/target/release/bundle/**/*.dmg
-            src/src-tauri/target/release/bundle/**/*.msi
-            src/src-tauri/target/release/bundle/**/*.exe
-            src/src-tauri/target/release/bundle/**/*.AppImage
-            src/src-tauri/target/release/bundle/**/*.deb
-            src/src-tauri/target/release/bundle/**/*.rpm
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Ensure release notes
-        if: steps.resolve.outputs.publish == 'true' && matrix.name == 'linux-x86_64'
+      - name: Build
         working-directory: src
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.resolve.outputs.release_tag }}
-          RELEASE_NAME: ${{ steps.resolve.outputs.release_name }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          gh release edit "$RELEASE_TAG" --repo "$REPO" --title "$RELEASE_NAME" --notes-file release-notes.md
-          echo "已把 ${RELEASE_TAG} 的标题和正文对齐到更新日志"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm tauri build --bundles ${{ matrix.bundles }} ${{ matrix.extra_args }}
 
       - name: Assert the bundle name
         if: runner.os == 'macOS'
@@ -270,6 +208,103 @@ jobs:
             || { echo "::error::'wxpilot.app' 没有完整签名，检查 tauri.conf.json 的 bundle.macOS.signingIdentity 是否为 \"-\""; exit 1; }
           codesign -dvvv "$app" 2>&1 | grep -E '^(Signature|Sealed Resources)'
 
+      - name: Upload installers (rehearsal)
+        if: steps.resolve.outputs.publish != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: wxpilot-${{ matrix.name }}
+          path: |
+            src/src-tauri/target/release/bundle/**/*.dmg
+            src/src-tauri/target/release/bundle/**/*.msi
+            src/src-tauri/target/release/bundle/**/*.exe
+            src/src-tauri/target/release/bundle/**/*.AppImage
+            src/src-tauri/target/release/bundle/**/*.deb
+            src/src-tauri/target/release/bundle/**/*.rpm
+            src/src-tauri/target/release/bundle/**/*.app.tar.gz
+            src/src-tauri/target/release/bundle/**/*.sig
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload to RustFS
+        if: steps.resolve.outputs.publish == 'true'
+        working-directory: src
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+          UPDATER_PLATFORM: ${{ matrix.updater_platform }}
+          PLATFORM_LABEL: ${{ matrix.platform_label }}
+        run: |
+          set -euo pipefail
+          bundle="src-tauri/target/release/bundle"
+          case "$UPDATER_PLATFORM" in
+            darwin-*)
+              updater_file="$(find "$bundle/macos" -maxdepth 1 -name 'wxpilot.app.tar.gz' | head -n 1)"
+              installer_file="$(find "$bundle/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)"
+              ;;
+            windows-x86_64)
+              updater_file="$(find "$bundle/nsis" -maxdepth 1 -name '*-setup.exe' | head -n 1)"
+              installer_file="$updater_file"
+              ;;
+            linux-x86_64)
+              updater_file="$(find "$bundle/appimage" -maxdepth 1 -name '*.AppImage' | head -n 1)"
+              installer_file="$updater_file"
+              ;;
+            *)
+              echo "::error::未知平台 $UPDATER_PLATFORM"
+              exit 1
+              ;;
+          esac
+          if [[ -z "$updater_file" || -z "$installer_file" ]]; then
+            echo "::error::缺少 $UPDATER_PLATFORM 的构建产物"
+            find "$bundle" -maxdepth 2 -type f || true
+            exit 1
+          fi
+          sig_file="${updater_file}.sig"
+          if [[ ! -f "$sig_file" ]]; then
+            echo "::error::缺少更新包签名 ${sig_file}"
+            exit 1
+          fi
+
+          aws configure set default.s3.addressing_style path
+          prefix="releases/v${APP_VERSION}/${UPDATER_PLATFORM}"
+          aws s3 rm "s3://${RUSTFS_BUCKET}/${prefix}/" \
+            --recursive \
+            --endpoint-url "$RUSTFS_ENDPOINT"
+          aws s3 cp "$updater_file" \
+            "s3://${RUSTFS_BUCKET}/${prefix}/$(basename "$updater_file")" \
+            --endpoint-url "$RUSTFS_ENDPOINT"
+          aws s3 cp "$sig_file" \
+            "s3://${RUSTFS_BUCKET}/${prefix}/$(basename "$sig_file")" \
+            --endpoint-url "$RUSTFS_ENDPOINT"
+          if [[ "$installer_file" != "$updater_file" ]]; then
+            aws s3 cp "$installer_file" \
+              "s3://${RUSTFS_BUCKET}/${prefix}/$(basename "$installer_file")" \
+              --endpoint-url "$RUSTFS_ENDPOINT"
+          fi
+
+          mkdir -p "$RUNNER_TEMP/updater-fragments"
+          updater_url="${RUSTFS_PUBLIC_BASE}/${prefix}/$(basename "$updater_file")"
+          installer_url="${RUSTFS_PUBLIC_BASE}/${prefix}/$(basename "$installer_file")"
+          jq -n \
+            --arg platform "$UPDATER_PLATFORM" \
+            --arg label "$PLATFORM_LABEL" \
+            --arg signature "$(cat "$sig_file")" \
+            --arg url "$updater_url" \
+            --arg installer_name "$(basename "$installer_file")" \
+            --arg installer_url "$installer_url" \
+            '{platform: $platform, label: $label, signature: $signature, url: $url, installer: {name: $installer_name, url: $installer_url}}' \
+            > "$RUNNER_TEMP/updater-fragments/${UPDATER_PLATFORM}.json"
+          cat "$RUNNER_TEMP/updater-fragments/${UPDATER_PLATFORM}.json"
+
+      - name: Upload updater fragment
+        if: steps.resolve.outputs.publish == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: updater-fragment-${{ matrix.updater_platform }}
+          path: ${{ runner.temp }}/updater-fragments/*.json
+          retention-days: 1
+
       - name: List installers
         if: always()
         working-directory: src
@@ -277,7 +312,8 @@ jobs:
           echo "== 打包产物 =="
           find src-tauri/target/release/bundle -maxdepth 2 -type f \
             \( -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \
-               -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \) \
+               -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \
+               -o -name '*.app.tar.gz' -o -name '*.sig' \) \
             -exec ls -lh {} \; | sed 's/^/  /' || true
 
   finalize:
@@ -285,20 +321,114 @@ jobs:
     if: github.repository == 'InfernalAzazel/wxpilot-desktop' && needs.build.outputs.publish == 'true' && needs.build.result == 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Check updater manifest
+      - name: Check out source (private)
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ inputs.source_ref || 'main' }}
+          ssh-key: ${{ secrets.SRC_SSH_KEY }}
+          path: src
+          fetch-depth: 1
+
+      - name: Download updater fragments
+        uses: actions/download-artifact@v6
+        with:
+          pattern: updater-fragment-*
+          path: fragments
+          merge-multiple: true
+
+      - name: Compose latest.json
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
         run: |
           set -euo pipefail
-          gh release download "$RELEASE_TAG" --repo "$REPO" --pattern latest.json --output latest.json \
-            || { echo "::error::$RELEASE_TAG 没有 latest.json，已安装的版本收不到自动更新"; exit 1; }
-          cat latest.json
+          version="${RELEASE_TAG#v}"
+          notes_file="src/.github/release-notes/v${version}.md"
+          notes=""
+          if [[ -f "$notes_file" ]]; then
+            notes="$(cat "$notes_file")"
+          fi
+          pub_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          jq -s 'map({key: .platform, value: {signature: .signature, url: .url}}) | from_entries' \
+            fragments/*.json > platforms.json
           for platform in darwin-aarch64 darwin-x86_64 windows-x86_64 linux-x86_64; do
-            jq -e --arg p "$platform" '.platforms[$p].signature | length > 0' latest.json > /dev/null \
+            jq -e --arg p "$platform" '.[$p] | (.signature | length > 0) and (.url | length > 0)' platforms.json > /dev/null \
               || { echo "::error::latest.json 缺少 $platform 的更新包或签名"; exit 1; }
           done
-          echo "== $RELEASE_TAG 最终产物 =="
-          gh release view "$RELEASE_TAG" --repo "$REPO" --json assets \
-            --jq '.assets[] | "  \(.name)"'
+
+          jq -n \
+            --arg version "$version" \
+            --arg notes "$notes" \
+            --arg pub_date "$pub_date" \
+            --slurpfile platforms platforms.json \
+            '{version: $version, notes: $notes, pub_date: $pub_date, platforms: $platforms[0]}' \
+            > latest.json
+          cat latest.json
+
+          {
+            echo '<!doctype html>'
+            echo '<html lang="zh-CN">'
+            echo '<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>wxpilot 下载</title>'
+            echo '<style>body{font-family:system-ui,sans-serif;max-width:640px;margin:48px auto;padding:0 16px;color:#1f2937}h1{font-size:24px}li{margin:8px 0}a{color:#0e7490}pre{white-space:pre-wrap;color:#4b5563}</style>'
+            echo '</head>'
+            echo '<body>'
+            echo "<h1>wxpilot v${version}</h1>"
+            echo '<ul>'
+            jq -rs '.[] | "<li><a href=\"\(.installer.url)\">\(.label)：\(.installer.name)</a></li>"' fragments/*.json
+            echo '</ul>'
+            if [[ -n "$notes" ]]; then
+              echo '<pre>'
+              printf '%s\n' "$notes" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'
+              echo '</pre>'
+            fi
+            echo '</body>'
+            echo '</html>'
+          } > index.html
+          cat index.html
+
+      - name: Publish to RustFS
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          aws configure set default.s3.addressing_style path
+          aws s3 cp latest.json "s3://${RUSTFS_BUCKET}/latest.json" \
+            --endpoint-url "$RUSTFS_ENDPOINT" \
+            --content-type application/json \
+            --cache-control "no-cache"
+          aws s3 cp index.html "s3://${RUSTFS_BUCKET}/index.html" \
+            --endpoint-url "$RUSTFS_ENDPOINT" \
+            --content-type "text/html; charset=utf-8" \
+            --cache-control "no-cache"
+          curl -fsS "${RUSTFS_PUBLIC_BASE}/latest.json" > /dev/null
+          echo "== 已发布 wxpilot v${RELEASE_TAG#v} 到 RustFS =="
+
+      - name: Prune old releases
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+          RELEASE_TAG: ${{ needs.build.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          aws configure set default.s3.addressing_style path
+          keep="releases/${RELEASE_TAG}/"
+          aws s3api list-objects-v2 \
+            --bucket "$RUSTFS_BUCKET" \
+            --prefix "releases/" \
+            --delimiter "/" \
+            --endpoint-url "$RUSTFS_ENDPOINT" \
+            --query 'CommonPrefixes[].Prefix' \
+            --output text \
+            | tr '\t' '\n' \
+            | while IFS= read -r prefix; do
+                if [[ -z "$prefix" || "$prefix" == "None" || "$prefix" == "$keep" ]]; then
+                  continue
+                fi
+                echo "删除旧版本：$prefix"
+                aws s3 rm "s3://${RUSTFS_BUCKET}/${prefix}" --recursive --endpoint-url "$RUSTFS_ENDPOINT"
+              done
