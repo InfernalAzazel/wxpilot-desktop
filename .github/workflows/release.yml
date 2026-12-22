@@ -29,7 +29,6 @@ env:
   SOURCE_REPO: InfernalAzazel/wxpilot
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
-  APPIMAGE_EXTRACT_AND_RUN: "1"
   NO_STRIP: "true"
   RUSTFS_ENDPOINT: "http://103.233.255.182:9000"
   RUSTFS_BUCKET: "wxpilot-releases"
@@ -49,10 +48,10 @@ jobs:
         include:
           - name: linux-x86_64
             os: ubuntu-22.04
-            bundles: appimage
-            extra_args: --verbose
+            bundles: deb
+            extra_args: ""
             updater_platform: linux-x86_64
-            platform_label: "Linux AppImage"
+            platform_label: "Linux (deb)"
           - name: macos-aarch64
             os: macos-latest
             bundles: app,dmg
@@ -253,7 +252,7 @@ jobs:
               installer_file="$updater_file"
               ;;
             linux-x86_64)
-              updater_file="$(find "$bundle/appimage" -maxdepth 1 -name '*.AppImage' | head -n 1)"
+              updater_file="$(find "$bundle/deb" -maxdepth 1 -name '*.deb' | head -n 1)"
               installer_file="$updater_file"
               ;;
             *)
